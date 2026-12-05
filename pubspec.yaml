@@ -1,6 +1,6 @@
 name: flowx
 description: "Kotlin-style cold Flows for Dart: composable async pipelines with operators, retries, caching, concurrent producers and lifecycle-aware cancellation."
-version: 0.3.1
+version: 0.3.2
 homepage: https://github.com/Moniepoint/dart-flow
 repository: https://github.com/Moniepoint/dart-flow
 issue_tracker: https://github.com/Moniepoint/dart-flow/issues

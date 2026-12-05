@@ -1,3 +1,10 @@
+## 0.3.2
+
+**Fixes:**
+
+* `timeout` forwards every upstream error again. In 0.3.1 an upstream error, whether thrown at once, after a delay or after a value, never reached `catchError`, and the flow completed with no value and no error. The cause: 0.3.1's error handler was typed `(Object, [StackTrace?])`, a shape `SafeCollector` didn't call, so it dropped the error.
+* `SafeCollector` calls an error handler typed `(Object, StackTrace?)` or `(Object)` as well as untyped ones. A handler of any other shape no longer swallows the error: it reaches the collector as if there were no handler.
+
 ## 0.3.1
 
 **Fixes:**
