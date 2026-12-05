@@ -271,6 +271,12 @@ extension FlowX<T> on Flow<T> {
       FutureOr<void> Function(dynamic, FlowCollector<T>) action) {
     return flow<T>((collector) async {
       collectSafely(collector.emit).collectWith(collector).tryCatch((e) async {
+        // Not an error to handle: the collection was cancelled (Kotlin's
+        // `catch` doesn't catch a CancellationException either).
+        if (e is CancellationException) {
+          collector.addError(e);
+          return;
+        }
         try {
           await action(e, collector);
         } catch (e) {
@@ -535,7 +541,10 @@ extension FlowX<T> on Flow<T> {
         try {
           await collect(collector.emit);
         } catch (e) {
-          if (await action(e.toException(), attempts)) {
+          // A cancelled collection is never retried.
+          if (e is CancellationException) {
+            collector.addError(e);
+          } else if (await action(e.toException(), attempts)) {
             attempts++;
             await internalRetry();
           } else {
@@ -768,13 +777,20 @@ class _FlowToStream<T> extends Stream<T> {
   _FlowToStream(this._flow);
 
   void _onListen() async {
-    await _flow.catchError((p0, p1) async {
-      _testStreamController.addError(p0);
-    }).onCompletion((p0, emitter) {
-      _testStreamController.close();
-    }).collect((value) {
-      _testStreamController.add(value);
-    });
+    try {
+      await _flow.catchError((p0, p1) async {
+        _testStreamController.addError(p0);
+      }).onCompletion((p0, emitter) {
+        _testStreamController.close();
+      }).collect((value) {
+        _testStreamController.add(value);
+      });
+    } on CancellationException {
+      // launchIn's signal was cancelled: its listener is already gone.
+      if (!_testStreamController.isClosed) {
+        unawaited(_testStreamController.close());
+      }
+    }
   }
 
   @override

@@ -1,7 +1,17 @@
 
+/// Thrown by an awaited `collect` when the [CancellationSignal] it runs
+/// under is cancelled, before or during the collection, as Kotlin's
+/// `CancellationException`: the collection didn't complete, so the code after
+/// the `await` must not run as if it had. `catchError` and `retryWhen` pass
+/// it through rather than handling it, so an error handler doesn't run for
+/// a collection that was cancelled (a ViewModel that is gone, say).
 class CancellationException implements Exception {
+  /// What cancelled the collection, if known: usually the signal.
   final dynamic cause;
-  CancellationException(this.cause);
+  CancellationException([this.cause]);
+
+  @override
+  String toString() => 'CancellationException: the collection was cancelled';
 }
 
 class FlowException implements Exception {

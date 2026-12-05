@@ -26,12 +26,17 @@ final class CancellationSignal {
 
   /// Registers [listener] to run when [cancel] is called. If this signal
   /// is already cancelled, [listener] runs immediately.
-  void onCancel(void Function() listener) {
+  ///
+  /// Returns a function that unregisters [listener], so work that finishes
+  /// before the signal is cancelled doesn't keep a listener on a long-lived
+  /// signal (a ViewModel's, say) for the signal's whole life.
+  void Function() onCancel(void Function() listener) {
     if (_cancelled) {
       listener();
-      return;
+      return () {};
     }
     _listeners.add(listener);
+    return () => _listeners.remove(listener);
   }
 }
 
