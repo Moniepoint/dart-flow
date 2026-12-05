@@ -1,3 +1,21 @@
+## 0.3.1
+
+**Fixes:**
+
+* An awaited `collect` run under a `CancellationSignal` now throws a `CancellationException` when the signal is cancelled, at once and without starting the flow if it already was. Before, the future never settled, because a cancelled subscription fires neither done nor error. It never completes normally for a cancelled collection, so the code after the `await` doesn't run as if it had succeeded.
+* `catchError` passes a `CancellationException` on instead of handling it, and `retryWhen` doesn't retry one, as in Kotlin.
+* `launchIn` swallows the cancellation of its own collection, so disposing a lifecycle leaks no error.
+* `timeout` (experimental):
+  * A flow that ends before the timeout now completes; `collect`, `onCompletion` and `asStream()` hung.
+  * After a timeout, `catchError(...).collect` completes.
+  * On timeout the upstream is cancelled: it runs under its own `CancellationSignal`, so an HTTP call bridged to the signal, a nested collect or an `asFlow` stream stops.
+  * The same flow can be collected again; its timer and outcome were kept between collections.
+
+**Other:**
+
+* `CancellationSignal.onCancel` returns a function that unregisters the listener. `collect` and `collectSafely` use it, so a finished collection leaves no listener on a long-lived signal.
+* `CancellationException`'s cause is optional.
+
 ## 0.3.0
 
 **Breaking Changes:**

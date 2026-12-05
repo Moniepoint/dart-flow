@@ -138,23 +138,45 @@ abstract class AbstractFlow<T> extends Flow<T> {
     }
   }
 
+  /// Collects every value with [collector], completing when the flow ends
+  /// and throwing its first error.
+  ///
+  /// Run under a [CancellationSignal] (see [currentCancellationSignal]), it
+  /// throws a [CancellationException] as soon as the signal is cancelled,
+  /// or at once without starting the flow if it already is. It never
+  /// completes normally for a collection that was cancelled.
   @override
   FutureOr<void> collect(FutureOr<void> Function(T value) collector) async {
+    final CancellationSignal? signal = currentCancellationSignal();
+    if (signal != null && signal.isCancelled) {
+      throw CancellationException(signal);
+    }
     final context = currentTaskPool() ?? TaskPoolExecutor();
 
     return runZoned(() {
       final completer = Completer();
       context.registerTask(Task(ExecutionType.signalCollection));
 
+      // Registered before collectSafely's own listener, which cancels the
+      // subscription: a cancelled subscription fires neither onDone nor
+      // onError, so without this the future would never settle.
+      final void Function()? unregister = signal?.onCancel(() {
+        if (!completer.isCompleted) {
+          completer.completeError(CancellationException(signal));
+        }
+      });
+
       collectSafely(collector)
           .collectWith(_flowCollector!)
-          .tryCatch((e) => completer.completeError(e))
+          .tryCatch((e) {
+            if (!completer.isCompleted) completer.completeError(e);
+          })
           .done(() {
             _flowCollector!.close();
             if (!completer.isCompleted) completer.complete();
           });
 
-      return completer.future;
+      return completer.future.whenComplete(() => unregister?.call());
     }, zoneSpecification: context.config, zoneValues: {#flow.context: context});
   }
 
@@ -200,7 +222,7 @@ abstract class AbstractFlow<T> extends Flow<T> {
     // .onEach/.filter/.catchError, or a channelFlow forwarding an
     // upstream flow) goes through this same method, so cancelling once
     // tears down the whole chain.
-    currentCancellationSignal()?.onCancel(_closeSubscription);
+    _unregisterCancel = currentCancellationSignal()?.onCancel(_closeSubscription);
 
     return safeCollector;
   }
@@ -218,7 +240,11 @@ abstract class AbstractFlow<T> extends Flow<T> {
     _controller = null;
   }
 
+  void Function()? _unregisterCancel;
+
   void _closeSubscription() {
+    _unregisterCancel?.call();
+    _unregisterCancel = null;
     _subscription?.cancel();
     _subscription = null;
   }

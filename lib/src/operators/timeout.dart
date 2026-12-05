@@ -25,18 +25,12 @@ import 'package:flowx/flowx.dart';
 /// ```
 @ExperimentalFlowApi()
 class Timeout<T> extends AbstractFlow<T> {
-  /// The timer used to enforce the timeout duration.
-  Timer? timer;
-
-  /// A completer used to signal completion or timeout.
-  final completer = Completer();
-
   /// The upstream flow to which the timeout is applied.
   final Flow<T> upstreamFlow;
 
-  /// The duration after which the timeout occurs.
+  /// How long the upstream may go without emitting, from the start of the
+  /// collection and after each value, before the collection times out.
   final Duration duration;
-
 
   final Zone _context = Zone.current.parent ?? Zone.root;
 
@@ -50,45 +44,51 @@ class Timeout<T> extends AbstractFlow<T> {
   /// process.
   Timeout(this.upstreamFlow, this.duration) : super();
 
-  void registerTimer() {
-    if (completer.isCompleted) return;
-    _context.run(() {
-      timer?.cancel();
-      timer = Timer(duration, () {
-        completer.completeError(TimeoutCancellationException(duration));
-      });
-    });
-  }
-
-  void _closeTimer() {
-    _context.run(() {
-      timer?.cancel();
-      timer = null;
-    });
-  }
-
+  /// Every collection has its own timer and outcome, so a cold flow can be
+  /// collected again. The upstream runs under its own [CancellationSignal],
+  /// cancelled on timeout (and with the collection's own signal), so it stops
+  /// instead of running to its end. Whatever the outcome, the downstream is
+  /// closed here: this collector replaces the upstream's default close.
   @override
   Future<void> invokeSafely(FlowCollector<T> collector) async {
-    registerTimer();
+    final Completer<void> outcome = Completer<void>();
+    final CancellationSignal upstream = CancellationSignal();
+    final void Function()? unregister =
+        currentCancellationSignal()?.onCancel(upstream.cancel);
+    Timer? timer;
 
-    upstreamFlow.collectSafely((value) {
-      if (!completer.isCompleted) {
-        collector.emit(value);
-        timer?.cancel();
-        registerTimer();
-      }
-    }).collectWith(collector).done(() {
-      if (!completer.isCompleted) completer.complete();
-    }).tryCatch((cause) {
-      collector.addError(cause);
+    void arm() => _context.run(() {
+          timer?.cancel();
+          timer = Timer(duration, () {
+            if (!outcome.isCompleted) {
+              outcome.completeError(TimeoutCancellationException(duration));
+            }
+            upstream.cancel();
+          });
+        });
+
+    arm();
+    runWithCancellationSignal(upstream, () {
+      upstreamFlow.collectSafely((value) {
+        if (!outcome.isCompleted) {
+          collector.emit(value);
+          arm();
+        }
+      }).collectWith(collector).done(() {
+        if (!outcome.isCompleted) outcome.complete();
+      }).tryCatch((Object cause, [StackTrace? trace]) {
+        if (!outcome.isCompleted) outcome.completeError(cause, trace);
+      });
     });
 
     try {
-      await Future.wait([completer.future], eagerError: true);
+      await outcome.future;
     } catch (e) {
       collector.addError(e);
     } finally {
-      _closeTimer();
+      _context.run(() => timer?.cancel());
+      unregister?.call();
+      collector.close();
     }
   }
 }
