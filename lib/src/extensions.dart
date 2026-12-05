@@ -537,14 +537,24 @@ extension FlowX<T> on Flow<T> {
   Flow<T> retryWhen(FutureOr<bool> Function(Exception, int) action) {
     return flow<T>((collector) async {
       int attempts = 0;
+      // The signal the collection runs under (a timeout's, or launchIn's):
+      // once it is cancelled, no retry waits out its delay or runs again.
+      final CancellationSignal? signal = currentCancellationSignal();
       FutureOr<void> internalRetry() async {
         try {
           await collect(collector.emit);
         } catch (e) {
+          final bool? retry = e is CancellationException
+              ? null
+              : await _untilCancelled(
+                  signal, () => action(e.toException(), attempts));
           // A cancelled collection is never retried.
           if (e is CancellationException) {
             collector.addError(e);
-          } else if (await action(e.toException(), attempts)) {
+          } else if (retry == null) {
+            // Cancelled while deciding or waiting out the policy's delay.
+            collector.addError(CancellationException(signal));
+          } else if (retry) {
             attempts++;
             await internalRetry();
           } else {
@@ -857,4 +867,32 @@ extension DurationX on num {
   Duration get minutes => Duration(minutes: toInt());
   Duration get hours => Duration(hours: toInt());
   Duration get days => Duration(days: toInt());
+}
+
+/// [decide]'s answer, or null as soon as [signal] is cancelled, without
+/// waiting for [decide] (a retry policy's delay, say) to finish.
+Future<bool?> _untilCancelled(
+  CancellationSignal? signal,
+  FutureOr<bool> Function() decide,
+) async {
+  if (signal == null) {
+    return decide();
+  }
+  if (signal.isCancelled) {
+    return null;
+  }
+  final Completer<bool?> answer = Completer<bool?>();
+  final void Function() unregister = signal.onCancel(() {
+    if (!answer.isCompleted) answer.complete(null);
+  });
+  Future<bool>.sync(decide).then((bool retry) {
+    if (!answer.isCompleted) answer.complete(retry);
+  }, onError: (Object e, StackTrace s) {
+    if (!answer.isCompleted) answer.completeError(e, s);
+  });
+  try {
+    return await answer.future;
+  } finally {
+    unregister();
+  }
 }

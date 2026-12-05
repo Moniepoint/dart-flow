@@ -38,9 +38,12 @@ Flow<int> after(Duration delay, [List<int> values = const [1]]) =>
 
 Duration ms(int n) => Duration(milliseconds: n);
 
+class _Pending implements Exception {}
+
 void main() {
   group('an awaited collect under a CancellationSignal', () {
-    test('C1: throws CancellationException when the signal is cancelled '
+    test(
+        'C1: throws CancellationException when the signal is cancelled '
         'during the collection', () async {
       final signal = CancellationSignal();
       Timer(ms(50), signal.cancel);
@@ -53,7 +56,8 @@ void main() {
       expect(watch.elapsedMilliseconds, lessThan(200));
     });
 
-    test('C2: throws at once, without starting the flow, when the signal is '
+    test(
+        'C2: throws at once, without starting the flow, when the signal is '
         'already cancelled', () async {
       final signal = CancellationSignal()..cancel();
       var started = false;
@@ -180,14 +184,15 @@ void main() {
     test('T1: a slow upstream times out with TimeoutCancellationException',
         () async {
       final watch = Stopwatch()..start();
-      final result = await settle(
-          () => after(ms(400)).timeout(ms(100)).collect((_) {}));
+      final result =
+          await settle(() => after(ms(400)).timeout(ms(100)).collect((_) {}));
 
       expect(result, 'threw TimeoutCancellationException');
       expect(watch.elapsedMilliseconds, inInclusiveRange(90, 250));
     });
 
-    test('T1b: on timeout the upstream is cancelled: its signal fires and '
+    test(
+        'T1b: on timeout the upstream is cancelled: its signal fires and '
         'what it emits afterwards is dropped', () async {
       CancellationSignal? upstreamSignal;
       final values = <int>[];
@@ -206,7 +211,8 @@ void main() {
       expect(values, isEmpty);
     });
 
-    test('T1b: a cooperative upstream (a nested collect) stops at the '
+    test(
+        'T1b: a cooperative upstream (a nested collect) stops at the '
         'timeout', () async {
       var reachedEnd = false;
       final f = flow<int>((c) async {
@@ -226,8 +232,8 @@ void main() {
       final errors = <Object>[];
       final values = <int>[];
       final result = await runZonedGuarded(
-          () => settle(
-              () => after(ms(20)).timeout(ms(100)).collect(values.add)),
+          () =>
+              settle(() => after(ms(20)).timeout(ms(100)).collect(values.add)),
           (e, _) => errors.add(e));
       await Future<void>.delayed(ms(200));
 
@@ -251,7 +257,8 @@ void main() {
       expect(await settle(() => fast.collect((_) {})), 'completed');
     });
 
-    test('T4: the timeout is per value: a steady emitter outlasting it '
+    test(
+        'T4: the timeout is per value: a steady emitter outlasting it '
         'completes', () async {
       final values = <int>[];
       final f = flow<int>((c) async {
@@ -319,6 +326,62 @@ void main() {
           .timeout(const Duration(seconds: 1));
 
       expect(values, [1, 2]);
+    });
+  });
+
+  group('issue #33: retries stop at the timeout', () {
+    test(
+        'retryWith under a timeout: the timeout fires, retries stop, and '
+        'catchError gets the TimeoutCancellationException', () async {
+      var calls = 0;
+      Object? caught;
+      final watch = Stopwatch()..start();
+      final f = flow<String>((c) {
+        calls++;
+        c.emit('pending');
+      })
+          .onEach((v) {
+            if (v == 'pending') throw _Pending();
+          })
+          .retryWith(
+              (_) => RetryPolicy.fixedInterval(delay: ms(100), maxAttempts: 30))
+          .timeout(ms(350))
+          .catchError((e, _) => caught = e);
+
+      final result = await settle(() => f.collect((_) {}),
+          limit: const Duration(seconds: 2));
+      final settledAt = watch.elapsedMilliseconds;
+      final callsAtTimeout = calls;
+      await Future<void>.delayed(const Duration(seconds: 1));
+
+      expect(result, 'completed');
+      expect(caught, isA<TimeoutCancellationException>());
+      expect(settledAt, lessThan(700));
+      expect(callsAtTimeout, inInclusiveRange(2, 5));
+      expect(calls, callsAtTimeout, reason: 'no upstream call after it');
+    });
+
+    test('a retry still deciding when the timeout fires never runs', () async {
+      var calls = 0;
+      var decided = false;
+      final f = flow<String>((c) {
+        calls++;
+        throw _Pending();
+      })
+          .retryWhen((_, __) async {
+            // Like a policy's delay: answers "retry" long after the timeout.
+            await Future<void>.delayed(ms(600));
+            decided = true;
+            return true;
+          })
+          .timeout(ms(150))
+          .catchError((e, _) {});
+
+      expect(await settle(() => f.collect((_) {})), 'completed');
+      await Future<void>.delayed(ms(900));
+
+      expect(decided, isTrue, reason: 'the delay itself ran out');
+      expect(calls, 1, reason: 'but no attempt followed it');
     });
   });
 }
