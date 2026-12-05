@@ -76,8 +76,10 @@ class Timeout<T> extends AbstractFlow<T> {
         }
       }).collectWith(collector).done(() {
         if (!outcome.isCompleted) outcome.complete();
-      }).tryCatch((Object cause, [StackTrace? trace]) {
-        if (!outcome.isCompleted) outcome.completeError(cause, trace);
+      }).tryCatch((dynamic cause, [dynamic trace]) {
+        if (!outcome.isCompleted) {
+          outcome.completeError(cause as Object, trace as StackTrace?);
+        }
       });
     });
 

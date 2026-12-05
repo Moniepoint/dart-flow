@@ -384,4 +384,124 @@ void main() {
       expect(calls, 1, reason: 'but no attempt followed it');
     });
   });
+
+  group('0.3.2: timeout forwards every upstream error', () {
+    Future<({String result, List<Object> caught, List<int> values})> run(
+        Flow<int> upstream) async {
+      final caught = <Object>[];
+      final values = <int>[];
+      final result = await settle(() => upstream
+          .timeout(ms(200))
+          .catchError((e, _) => caught.add(e))
+          .collect(values.add));
+      return (result: result, caught: caught, values: values);
+    }
+
+    test('an immediate throw reaches catchError', () async {
+      final r = await run(flow<int>((c) => throw StateError('boom')));
+      expect(r.result, 'completed');
+      expect(r.caught.single, isA<StateError>());
+    });
+
+    test('an async throw reaches catchError', () async {
+      final r = await run(flow<int>((c) async {
+        throw StateError('boom');
+      }));
+      expect(r.caught.single, isA<StateError>());
+    });
+
+    test('a delayed throw reaches catchError', () async {
+      final r = await run(flow<int>((c) async {
+        await Future<void>.delayed(ms(5));
+        throw StateError('boom');
+      }));
+      expect(r.caught.single, isA<StateError>());
+    });
+
+    test('a throw after a value: the value, then the error', () async {
+      final r = await run(flow<int>((c) async {
+        c.emit(1);
+        await Future<void>.delayed(ms(5));
+        throw StateError('boom');
+      }));
+      expect(r.values, [1]);
+      expect(r.caught.single, isA<StateError>());
+    });
+
+    test('without catchError, the awaited collect throws it', () async {
+      final result = await settle(() => flow<int>((c) => throw StateError('x'))
+          .timeout(ms(200))
+          .collect((_) {}));
+      expect(result, 'threw StateError');
+    });
+
+    test(
+        'a retryWith upstream retries until its attempts run out, then the '
+        'error reaches catchError', () async {
+      var calls = 0;
+      final r = await run(flow<int>((c) {
+        calls++;
+        throw StateError('boom');
+      }).retryWith(
+          (_) => RetryPolicy.fixedInterval(delay: ms(10), maxAttempts: 3)));
+      expect(calls, 4);
+      expect(r.caught.single, isA<StateError>());
+    });
+
+    test('a retryWith upstream still retrying is stopped by the timeout',
+        () async {
+      var calls = 0;
+      final r = await run(flow<int>((c) {
+        calls++;
+        throw StateError('boom');
+      }).retryWith(
+          (_) => RetryPolicy.fixedInterval(delay: ms(50), maxAttempts: 30)));
+      final atTimeout = calls;
+      await Future<void>.delayed(ms(300));
+      expect(r.caught.single, isA<TimeoutCancellationException>());
+      expect(atTimeout, greaterThan(1));
+      expect(calls, atTimeout);
+    });
+  });
+
+  group('SafeCollector error handlers', () {
+    final Map<String, Function Function(void Function(Object))> shapes = {
+      '(dynamic, dynamic)': (record) =>
+          (dynamic e, dynamic s) => record(e as Object),
+      '(Object, StackTrace?)': (record) =>
+          (Object e, StackTrace? s) => record(e),
+      '(Object, [StackTrace?])': (record) =>
+          (Object e, [StackTrace? s]) => record(e),
+      '(dynamic)': (record) => (dynamic e) => record(e as Object),
+      '(Object)': (record) => (Object e) => record(e),
+    };
+    for (final MapEntry<String, Function Function(void Function(Object))> shape
+        in shapes.entries) {
+      test('a ${shape.key} handler is called with the error', () async {
+        Object? seen;
+        final done = Completer<void>();
+        flow<int>((c) => throw StateError('x'))
+            .collectSafely((_) {})
+            .tryCatch(shape.value((e) {
+          seen = e;
+          if (!done.isCompleted) done.complete();
+        }));
+        await done.future.timeout(const Duration(seconds: 1));
+        expect(seen, isA<StateError>());
+      });
+    }
+
+    test('a handler of another shape: the error still reaches the flow',
+        () async {
+      // Three required parameters: no shape onError calls.
+      final result = await settle(() => flow<int>((c) async {
+            flow<int>((c2) => throw StateError('x'))
+                .collectSafely((_) {})
+                .collectWith(c)
+                .tryCatch((dynamic a, dynamic b, dynamic d) {});
+            await Future<void>.delayed(ms(20));
+          }).collect((_) {}));
+      expect(result, 'threw StateError');
+    });
+  });
 }

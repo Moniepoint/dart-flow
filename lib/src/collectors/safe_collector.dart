@@ -15,13 +15,20 @@ class SafeCollector {
   /// This function forwards errors encountered during collection to the
   /// collector's `addError` method (if a collector is set). You can customize
   /// error handling behavior using the `tryCatch` method.
+  ///
+  /// A handler can take the error and the stack trace, or the error alone,
+  /// typed or not. An error is never dropped: if the handler takes neither
+  /// shape, the error goes to the collector as if there were no handler.
   void onError(e, [StackTrace? trace]) async {
-    if (null != _onError) {
-      if (_onError is Function(dynamic, dynamic)) {
-        await _onError?.call(e, trace);
-      } else if (_onError is Function(dynamic)) {
-        await _onError?.call(e);
-      }
+    final Function? handler = _onError;
+    if (handler is Function(dynamic, dynamic)) {
+      await handler(e, trace);
+    } else if (handler is Function(Object, StackTrace?)) {
+      await handler(e as Object, trace);
+    } else if (handler is Function(dynamic)) {
+      await handler(e);
+    } else if (handler is Function(Object)) {
+      await handler(e as Object);
     } else {
       _collector?.addError(e);
     }
