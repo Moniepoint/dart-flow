@@ -31,8 +31,65 @@ main() {
       ]));
 
       expectLater(completer.future, completion(anyOf([
-        inInclusiveRange(2000, 2100)
+        inInclusiveRange(3000, 3200)
       ])));
+    });
+  });
+
+  group('exponential delays', () {
+    test('each delay is the last one times the multiplier', () async {
+      expect(
+        await _delays(RetryPolicy.exponentialBackOff(
+          baseDelay: 1000.milliseconds,
+          maxAttempts: 6,
+          maxDelay: const Duration(minutes: 5),
+        )),
+        [1000, 2000, 4000, 8000, 16000, 32000],
+      );
+      expect(
+        await _delays(RetryPolicy.exponentialBackOff(
+          baseDelay: 100.milliseconds,
+          multiplier: 3,
+          maxAttempts: 4,
+        )),
+        [100, 300, 900, 2700],
+      );
+    });
+
+    test('by default: five retries, a minute in all', () async {
+      expect(await _delays(RetryPolicy.exponentialBackOff()),
+          [2000, 4000, 8000, 16000, 30000]);
+    });
+
+    test('no delay passes maxDelay, however many attempts', () async {
+      final List<int> delays = await _delays(RetryPolicy.exponentialBackOff(
+        maxAttempts: 200,
+        maxDelay: const Duration(seconds: 10),
+      ));
+
+      expect(delays, hasLength(200));
+      expect(delays.take(3), [2000, 4000, 8000]);
+      expect(delays.skip(3), everyElement(10000));
+    });
+
+    test('decorrelated jitter adds up to jitterFactor to those delays',
+        () async {
+      final List<int> delays = await _delays(RetryPolicy.decorrelatedJitter(
+        baseDelay: 1000.milliseconds,
+        maxAttempts: 5,
+        maxDelay: const Duration(minutes: 5),
+      ));
+
+      expect(delays, hasLength(5));
+      for (int i = 0; i < delays.length; i++) {
+        final int base = 1000 * (1 << i);
+        expect(delays[i], inInclusiveRange(base, base * 3 ~/ 2));
+      }
+    });
+
+    test('decorrelated jitter without jitter, by default', () async {
+      expect(await _delays(RetryPolicy.decorrelatedJitter(jitterFactor: 0)),
+          [2000, 4000, 8000, 16000, 30000]);
     });
   });
 
@@ -216,4 +273,25 @@ main() {
     });
 
   });
+}
+
+/// The delays [policy] waits, in milliseconds, until it stops retrying. Its
+/// timers fire at once, so nothing really waits.
+Future<List<int>> _delays(RetryPolicy policy) async {
+  final List<int> delays = [];
+  await runZoned(
+    () async {
+      int attempts = 0;
+      while (await policy.retry<void>(attempts)) {
+        attempts++;
+      }
+    },
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        delays.add(duration.inMilliseconds);
+        return parent.createTimer(zone, Duration.zero, callback);
+      },
+    ),
+  );
+  return delays;
 }

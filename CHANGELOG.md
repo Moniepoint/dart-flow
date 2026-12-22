@@ -1,3 +1,17 @@
+## 0.3.3
+
+**Fixes:**
+
+* `RetryPolicy.exponentialBackOff` and `RetryPolicy.decorrelatedJitter` now wait `baseDelay * multiplier^attempts`. They used Dart's `^`, which is XOR, so the delays jumped about: with a 1 second base they were 0, 2, 3, 0, 1 and 6 seconds instead of 1, 2, 4, 8, 16 and 32.
+* Both stop as soon as the last attempt has failed. They used to wait once more before giving up.
+
+**Changed defaults**, for those two policies only, as growing delays with the old ones would add up to well over an hour:
+
+* `maxAttempts` is 5 (was 20).
+* `maxDelay` is 30 seconds (was 400).
+
+Pass `maxAttempts` or `maxDelay` to keep other limits.
+
 ## 0.3.2
 
 **Fixes:**
