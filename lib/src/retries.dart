@@ -67,6 +67,17 @@ final class _NoRetryPolicy implements RetryPolicy {
   FutureOr<bool> retry<T>(int attempts) => false;
 }
 
+/// The delay before retry number [attempts], counted from 0:
+/// `baseDelay * multiplier^attempts`, never more than [maxDelay].
+Duration _exponentialDelay(
+    Duration baseDelay, int multiplier, int attempts, Duration maxDelay) {
+  // As doubles, so a large attempt count reaches maxDelay, not an overflow.
+  final double delay =
+      baseDelay.inMilliseconds * pow(multiplier.toDouble(), attempts).toDouble();
+  return Duration(
+      milliseconds: min(delay, maxDelay.inMilliseconds.toDouble()).toInt());
+}
+
 /// Concrete class that implements a retry strategy with exponential backoff.
 final class _ExponentialBackOff implements RetryPolicy {
   /// The initial delay between retries (default: 2000 milliseconds).
@@ -76,29 +87,28 @@ final class _ExponentialBackOff implements RetryPolicy {
   /// (default: 2).
   final int multiplier;
 
-  /// The maximum number of retry attempts (default: 20).
+  /// The maximum number of retry attempts (default: 5).
   final int maxAttempts;
 
   /// The maximum allowed delay between retries
-  /// (default: 400000 milliseconds).
+  /// (default: 30000 milliseconds).
   final Duration maxDelay;
 
   _ExponentialBackOff({
     this.baseDelay = const Duration(milliseconds: 2000),
-    this.maxAttempts = 20,
+    this.maxAttempts = 5,
     this.multiplier = 2,
-    this.maxDelay = const Duration(milliseconds: 400000),
+    this.maxDelay = const Duration(milliseconds: 30000),
   });
 
   @override
   FutureOr<bool> retry<T>(int attempts) async {
-    int delay = baseDelay.inMilliseconds * (multiplier ^ (attempts - 1));
+    if (attempts >= maxAttempts) return false;
 
-    delay = delay.clamp(0, maxDelay.inMilliseconds);
+    await Future.delayed(
+        _exponentialDelay(baseDelay, multiplier, attempts, maxDelay));
 
-    await Future.delayed(Duration(milliseconds: delay));
-
-    return attempts < maxAttempts;
+    return true;
   }
 }
 
@@ -221,11 +231,11 @@ final class _DecorrelatedJitterRetryPolicy implements RetryPolicy {
   /// (default: 2).
   final int multiplier;
 
-  /// The maximum number of retry attempts (default: 20).
+  /// The maximum number of retry attempts (default: 5).
   final int maxAttempts;
 
   /// The maximum allowed delay between retries
-  /// (default: 400000 milliseconds).
+  /// (default: 30000 milliseconds).
   final Duration maxDelay;
 
   /// A value between 0 and 1 that determines the range of the random jitter.
@@ -233,23 +243,26 @@ final class _DecorrelatedJitterRetryPolicy implements RetryPolicy {
 
   _DecorrelatedJitterRetryPolicy({
     this.baseDelay = const Duration(milliseconds: 2000),
-    this.maxAttempts = 20,
+    this.maxAttempts = 5,
     this.multiplier = 2,
-    this.maxDelay = const Duration(milliseconds: 400000),
+    this.maxDelay = const Duration(milliseconds: 30000),
     this.jitterFactor = 0.5,
   });
 
   @override
   FutureOr<bool> retry<T>(int attempts) async {
-    int delay = baseDelay.inMilliseconds * (multiplier ^ (attempts - 1));
+    if (attempts >= maxAttempts) return false;
+
+    final int delay =
+        _exponentialDelay(baseDelay, multiplier, attempts, maxDelay)
+            .inMilliseconds;
 
     final jitterAmount = (Random().nextDouble() * delay * jitterFactor).toInt();
 
-    delay = (delay + jitterAmount).clamp(0, maxDelay.inMilliseconds);
+    await Future.delayed(Duration(
+        milliseconds: min(delay + jitterAmount, maxDelay.inMilliseconds)));
 
-    await Future.delayed(Duration(milliseconds: delay));
-
-    return attempts < maxAttempts;
+    return true;
   }
 }
 
